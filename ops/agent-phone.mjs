@@ -73,6 +73,17 @@ export const POLLY_VOICES = {
 };
 export function fallbackVoiceFor(agent) { return POLLY_VOICES[agent] || FALLBACK_VOICE; }
 /**
+ * What to do when Telnyx accepted a `speak` and then failed it (the
+ * `call.speak.failed` webhook, e.g. a Kokoro render timing out): say the line
+ * again in the agent's Polly voice, and after two of these in one call stay on
+ * Polly. A Polly line that fails is not retried: the leg lets go instead.
+ */
+export function speakFailedPlan(agent, failedVoice, failures) {
+	const fallback = fallbackVoiceFor(agent);
+	if (!failedVoice || failedVoice === fallback) return { retry: false, fallback, stick: false };
+	return { retry: true, fallback, stick: failures >= 2 };
+}
+/**
  * The voice a leg speaks in.
  *
  * `engine` picks where the audio is made: 'c0mpute' renders it on our own
@@ -961,7 +972,13 @@ async function main() {
 		setTimeout(() => turn(), 9000).unref();
 	};
 
-	const act = (path, body) => telnyx(`/calls/${encodeURIComponent(ccid)}/actions/${path}`, body);
+	/** The last line handed to Telnyx `speak`, so a `call.speak.failed` can say it again. */
+	let lastSpeak = null;
+	let speakFailures = 0;
+	const act = (path, body) => {
+		if (path === 'speak') lastSpeak = body;
+		return telnyx(`/calls/${encodeURIComponent(ccid)}/actions/${path}`, body);
+	};
 	/** Chunks of the current turn still to render and play, in order. */
 	let playQueue = [];
 	/** The next chunk, already being rendered while the current one plays. */
@@ -1497,6 +1514,47 @@ async function main() {
 				if (join) releaseFloor(a.pin, agent);
 				if (hangupAfterSpeech) await hangup();
 				break;
+			case 'call.speak.failed': {
+				// Telnyx took the line and then could not say it (a Kokoro render timing
+				// out, status 500 "timeout"). Without this the leg sat silent until the
+				// watchdog: dead air on a live show. Say it again in Polly, once.
+				const failed = lastSpeak;
+				const plan = speakFailedPlan(agent, failed?.voice, speakFailures + 1);
+				const why = [p.status, p.status_detail].filter(Boolean).join(' ');
+				// Already cut off (a person talked over us): nothing to say again or let go of.
+				if (!speaking) {
+					try {
+						appendFileSync(logFile, `${new Date().toISOString().slice(11, 23)} [speak-failed ${failed?.voice || '?'}]${why ? ` ${why}` : ''}\n`);
+					} catch {}
+					break;
+				}
+				if (failed && plan.retry) {
+					speakFailures += 1;
+					if (plan.stick) voice = plan.fallback;
+					try {
+						appendFileSync(logFile, `${new Date().toISOString().slice(11, 23)} [speak-failed ${failed.voice} -> ${plan.fallback}]${why ? ` ${why}` : ''}\n`);
+					} catch {}
+					armSpeechWatchdog();
+					if (join) takeFloor(a.pin, agent, failed.payload, Math.max(20_000, (String(failed.payload).length / 11) * 1000 + 15_000));
+					try {
+						await act('speak', { payload: failed.payload, voice: plan.fallback });
+						break;
+					} catch (e) {
+						if (!a.json) console.error(`(speech failed: ${e.message})`);
+					}
+				} else {
+					// Polly itself failed: let go now rather than at the watchdog.
+					try {
+						appendFileSync(logFile, `${new Date().toISOString().slice(11, 23)} [speak-failed ${failed?.voice || '?'}]${why ? ` ${why}` : ''}\n`);
+					} catch {}
+				}
+				clearTimeout(speakWatchdog);
+				speakWatchdog = null;
+				speaking = false;
+				if (join) releaseFloor(a.pin, agent);
+				if (hangupAfterSpeech) await hangup();
+				break;
+			}
 			case 'call.hangup':
 				ended = { cause: p.hangup_cause || 'hangup', source: p.hangup_source || '', at: p.end_time || ev.occurred_at };
 				if (p.call_quality_stats) {
