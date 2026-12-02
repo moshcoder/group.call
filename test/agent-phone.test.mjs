@@ -140,6 +140,21 @@ test('the voice engine decides where the audio is made, and never falls back to 
   assert.equal(worker.voiceFor('riotcoder', 'AWS.Polly.Matthew-Neural', false, 'c0mpute'), 'AWS.Polly.Matthew-Neural');
 });
 
+test('a line Telnyx accepted and then failed is said again in Polly, and Polly failing lets go', () => {
+  // call.speak.failed on a Telnyx Kokoro line: retry once in the agent's Polly voice.
+  assert.deepEqual(worker.speakFailedPlan('cha0spunk', 'Telnyx.KokoroTTS.af_bella', 1), {
+    retry: true,
+    fallback: 'AWS.Polly.Joanna-Neural',
+    stick: false,
+  });
+  // The second failure in a call keeps the leg on Polly for the rest of it.
+  assert.equal(worker.speakFailedPlan('riotcoder', 'Telnyx.KokoroTTS.am_michael', 2).stick, true);
+  // Polly itself failing is not retried: the leg releases speaking and the floor now.
+  assert.equal(worker.speakFailedPlan('riotcoder', 'AWS.Polly.Matthew-Neural', 3).retry, false);
+  // Nothing known to have been spoken: nothing to say again.
+  assert.equal(worker.speakFailedPlan('riotcoder', undefined, 1).retry, false);
+});
+
 test('a turn is split so the first clause can start while the rest renders', () => {
   assert.deepEqual(worker.speechChunks('Welcome to Off The Record. Anthony, where did this start?'), [
     'Welcome to Off The Record.',
