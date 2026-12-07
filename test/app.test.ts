@@ -136,6 +136,22 @@ describe('rooms', () => {
   })
 })
 
+describe('the page chrome', () => {
+  test('the CSP lets footer badge images load from any https host, and nothing else widens', async () => {
+    const { app } = setup()
+    const csp = (await app.request('/')).headers.get('content-security-policy') ?? ''
+    expect(csp).toContain("img-src 'self' data: https:;")
+    expect(csp).toContain("default-src 'none'")
+    expect(csp).toMatch(/script-src 'self' https:\/\/crawlproof\.com https:\/\/cdn\.jsdelivr\.net;/)
+  })
+
+  test('the stylesheet styles the Moshpit ring bar the pages print', async () => {
+    const css = await Bun.file(new URL('../public/style.css', import.meta.url)).text()
+    expect(css).toContain('.ring-bar {')
+    expect(css).toContain('.ring-bar .ring-sites')
+  })
+})
+
 describe('the phone line', () => {
   test('an unsigned webhook is refused', async () => {
     const { app } = setup()
