@@ -99,6 +99,13 @@ export type Config = {
   recordingsDir?: string
   /** Fork Riotcoder's mixed call audio to a receive-only live relay. */
   broadcast?: { streamUrl: string; listenUrl: string; name?: string; onLive?: (live: { url: string; name: string }) => void }
+  /**
+   * Service accounts: other products of ours that drive rooms over the API
+   * (c0mpute chat opens a room per call and dials its voice agents in). Name ->
+   * SHA-256 hex of its gc_ key. A service account is an operator, has no
+   * CoinPay sign-in, and gets the higher room and dial limits below.
+   */
+  serviceAccounts?: Record<string, string>
   /** SIP hosts an operator may dial a voice agent in from (ElevenLabs by default). */
   sipHosts?: string[]
   /** Where smshub.dev lives, for accounts that send their group texts through it. */
@@ -156,6 +163,8 @@ export const INVITES_PER_PERSON = 3
 /** Minutes both people get when an invite is used. */
 export const INVITE_BONUS_MINUTES = 60
 export const PASS_ROOMS = 50
+/** Rooms a service account may hold at once (it opens one per call and deletes it after). */
+export const SERVICE_ROOMS = 500
 export const PASS_USD = 5
 export const PASS_DAYS = 30
 export const CODE_LENGTH = 4
@@ -228,6 +237,7 @@ export class GroupCallService {
     const routes = config.routes?.length ? config.routes : config.telnyxConnectionId ? [{ provider: 'telnyx', connectionId: config.telnyxConnectionId, rates: defaultDeck() }] : []
     this.router = new Router(routes, config.maxRate)
     this.agentNumbers = config.agentCallerIds ?? {}
+    store.syncServiceAccounts(config.serviceAccounts ?? {})
     this.broadcastRelay = config.broadcast ? new LiveBroadcastRelay(config.broadcast) : null
     this.credits = new Credits(sqliteStore(store.db as never))
     this.affiliates = new Affiliates(affiliateStore(store.db as never), { defaultQuota: INVITES_PER_PERSON })
@@ -748,6 +758,7 @@ export class GroupCallService {
   // ---- rooms ---------------------------------------------------------------
 
   roomLimit(user: User): number {
+    if (this.isService(user)) return SERVICE_ROOMS
     return this.store.passUntil(user.sub) ? PASS_ROOMS : FREE_ROOMS
   }
 
@@ -755,7 +766,7 @@ export class GroupCallService {
     const name = (input.name ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_NAME) || `${user.name || 'My'}'s room`.slice(0, MAX_NAME)
     const limit = this.roomLimit(user)
     if (this.store.rooms(user.sub).length >= limit)
-      throw new UserError(limit === FREE_ROOMS ? `Free accounts have ${FREE_ROOMS} rooms. A room pass ($${PASS_USD} for ${PASS_DAYS} days) gives you ${PASS_ROOMS} and lets you pick codes.` : `You have ${PASS_ROOMS} rooms already.`, 'name', 402)
+      throw new UserError(limit === SERVICE_ROOMS ? `This service account has ${SERVICE_ROOMS} rooms open. Delete the ones that are over.` : limit === FREE_ROOMS ? `Free accounts have ${FREE_ROOMS} rooms. A room pass ($${PASS_USD} for ${PASS_DAYS} days) gives you ${PASS_ROOMS} and lets you pick codes.` : `You have ${PASS_ROOMS} rooms already.`, 'name', 402)
     let code: string
     if (input.code) {
       if (!this.store.passUntil(user.sub)) throw new UserError(`Picking your own code comes with a room pass ($${PASS_USD} for ${PASS_DAYS} days).`, 'code', 402)
@@ -1129,7 +1140,13 @@ export class GroupCallService {
     if (!user) return false
     // By CoinPay sub only. The email CoinPay returns is unverified (email_verified
     // is always false), so an email in this list must never grant anything.
-    return (this.config.agentOperators ?? []).includes(user.sub)
+    return (this.config.agentOperators ?? []).includes(user.sub) || this.isService(user)
+  }
+
+  /** One of the service accounts in config (by its "service:<name>" sub, which sign-in can never produce). */
+  isService(user: User | null): boolean {
+    if (!user || !user.sub.startsWith('service:')) return false
+    return Object.hasOwn(this.config.serviceAccounts ?? {}, user.sub.slice('service:'.length))
   }
 
   inviteAgent(user: User, code: string, agent: string): AgentInvite {
