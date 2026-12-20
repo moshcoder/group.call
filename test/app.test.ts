@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { createHmac, generateKeyPairSync, sign as signMessage } from 'node:crypto'
+import { createHash, createHmac, generateKeyPairSync, sign as signMessage } from 'node:crypto'
 import { signWebhook } from '@profullstack/coinpay-onboard'
 import { createApp } from '../src/server.ts'
 import { Sealer, Store } from '../src/db.ts'
@@ -200,6 +200,42 @@ describe('the phone line', () => {
     const said = (await (await call('gc_op', 'POST', `/api/v1/rooms/${room.code}/say`, { text: 'hello', as: 'bot' })).json()) as any
     expect(said).toEqual({ said: true, callers: 1 })
     expect(telnyx.calls.at(-1)?.body.payload).toBe('bot says: hello')
+  })
+})
+
+describe('service accounts', () => {
+  const KEY = 'gc_service_key_for_c0mpute_chat_0123456789'
+  const hash = createHash('sha256').update(KEY).digest('hex')
+
+  test('a configured service account is an operator over the API, with room for many calls', async () => {
+    const { svc, store, call } = setup({ serviceAccounts: { c0mpute: hash } })
+    const me = (await (await call(KEY, 'GET', '/api/v1/me')).json()) as any
+    expect(me).toMatchObject({ name: 'c0mpute', can_invite_agents: true, room_limit: 500 })
+    const account = store.byApiKey(KEY)!
+    expect(account.sub).toBe('service:c0mpute')
+    expect(svc.isService(account)).toBe(true)
+    // More rooms than a person may hold, and a SIP agent dialled into one.
+    const codes: string[] = []
+    for (let i = 0; i < 5; i++) codes.push(((await (await call(KEY, 'POST', '/api/v1/rooms', { name: `call ${i}` })).json()) as any).code)
+    expect(new Set(codes).size).toBe(5)
+    const dial = await call(KEY, 'POST', `/api/v1/rooms/${codes[0]}/call`, { sip: 'sip:+16505550152@sip.rtc.elevenlabs.io;transport=tcp', name: 'Claude', headers: { 'X-C0-Room-Name': 'Launch' } })
+    expect([202, 503]).toContain(dial.status)
+    expect(dial.status === 403).toBe(false)
+    expect((await call(KEY, 'DELETE', `/api/v1/rooms/${codes[0]}`)).status).toBe(200)
+  })
+
+  test('a wrong key, a removed account, and a signed-in sub that only looks like one get nothing', async () => {
+    const { svc, store, call } = setup({ serviceAccounts: { c0mpute: hash } })
+    expect((await call('gc_not_the_key', 'GET', '/api/v1/me')).status).toBe(401)
+    // An account whose sub merely starts "service:" but is not in config is not one.
+    const fake = store.upsertUser('service:evil', 'Evil', '', { accessToken: 'a', refreshToken: null, expiresAt: 0 })
+    expect(svc.isService(fake)).toBe(false)
+    expect(svc.mayInviteAgents(fake)).toBe(false)
+    expect(svc.roomLimit(fake)).toBe(3)
+    // Dropping it from config takes its key away at the next boot.
+    store.syncServiceAccounts({})
+    expect(store.byApiKey(KEY)).toBeNull()
+    expect((await call(KEY, 'GET', '/api/v1/me')).status).toBe(401)
   })
 })
 

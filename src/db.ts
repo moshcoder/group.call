@@ -224,6 +224,23 @@ export class Store {
     this.db.query('UPDATE users SET api_key_hash = ? WHERE sub = ?').run(hashKey(key), sub)
   }
 
+  /**
+   * Make the service accounts in config exist, each with the key whose hash is
+   * given, and take the key away from any service account no longer listed.
+   * Service subs start "service:", which a CoinPay sub never does.
+   */
+  syncServiceAccounts(accounts: Record<string, string>, now = Date.now()): void {
+    const subs = Object.keys(accounts).map((name) => `service:${name}`)
+    for (const [name, hash] of Object.entries(accounts)) {
+      this.db
+        .query(`INSERT INTO users (sub, name, email, tokens, created_at) VALUES (?, ?, '', NULL, ?) ON CONFLICT(sub) DO UPDATE SET name = excluded.name`)
+        .run(`service:${name}`, name, now)
+      this.db.query('UPDATE users SET api_key_hash = ? WHERE sub = ?').run(hash, `service:${name}`)
+    }
+    const stale = (this.db.query("SELECT sub FROM users WHERE sub LIKE 'service:%' AND api_key_hash IS NOT NULL").all() as { sub: string }[]).filter((r) => !subs.includes(r.sub))
+    for (const r of stale) this.db.query('UPDATE users SET api_key_hash = NULL WHERE sub = ?').run(r.sub)
+  }
+
   deleteUser(sub: string): void {
     this.db.query('DELETE FROM users WHERE sub = ?').run(sub)
     this.db.query('DELETE FROM contacts WHERE sub = ?').run(sub)

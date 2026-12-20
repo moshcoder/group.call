@@ -76,6 +76,9 @@ export function createApp(deps: Deps) {
   const authLimit = new Limiter(30, 10 * 60_000)
   /** Ringing phones costs money and can annoy people: 10 an hour each. */
   const dialLimit = new Limiter(10, 60 * 60_000)
+  /** A service account dials for many people's calls: its own, larger allowance. */
+  const serviceDialLimit = new Limiter(600, 60 * 60_000)
+  const serviceWriteLimit = new Limiter(1200, 10 * 60_000)
 
   const ip = (c: Context<Env>) => c.env?.ip ?? 'local'
   const sessionId = (c: Context) => getCookie(c, SESSION)
@@ -593,7 +596,7 @@ export function createApp(deps: Deps) {
   const api = (handler: (c: Context, user: User) => Promise<Response> | Response) => async (c: Context<Env>) => {
     const user = apiUser(c)
     if (!user) return c.json({ error: `send your API key: authorization: Bearer gc_… (make one at ${ORIGIN}/me)` }, 401)
-    if (c.req.method !== 'GET' && !writeLimit.allow(`w:${user.sub}`)) return c.json({ error: 'too many changes; wait a few minutes' }, 429)
+    if (c.req.method !== 'GET' && !(svc.isService(user) ? serviceWriteLimit : writeLimit).allow(`w:${user.sub}`)) return c.json({ error: 'too many changes; wait a few minutes' }, 429)
     try {
       return await handler(c, user)
     } catch (e) {
@@ -765,7 +768,7 @@ export function createApp(deps: Deps) {
   app.post(
     '/api/v1/rooms/:code/call',
     api(async (c, u) => {
-      if (!dialLimit.allow(`call:${u.sub}`)) return c.json({ error: 'too many calls; 10 an hour' }, 429)
+      if (!(svc.isService(u) ? serviceDialLimit : dialLimit).allow(`call:${u.sub}`)) return c.json({ error: svc.isService(u) ? 'too many calls this hour' : 'too many calls; 10 an hour' }, 429)
       const b = await body(c)
       if (b.sip) {
         const headers = b.headers && typeof b.headers === 'object' ? Object.fromEntries(Object.entries(b.headers as Record<string, unknown>).map(([k, v]) => [k, String(v)])) : {}
@@ -819,7 +822,7 @@ export function createApp(deps: Deps) {
   app.post(
     '/api/v1/rooms/:code/invite',
     api(async (c, u) => {
-      if (!dialLimit.allow(`call:${u.sub}`)) return c.json({ error: 'too many calls; 10 an hour' }, 429)
+      if (!(svc.isService(u) ? serviceDialLimit : dialLimit).allow(`call:${u.sub}`)) return c.json({ error: svc.isService(u) ? 'too many calls this hour' : 'too many calls; 10 an hour' }, 429)
       const b = await body(c)
       const names = Array.isArray(b.names) ? b.names.map(String) : String(b.names ?? b.name ?? '')
       return c.json(await svc.inviteNames(u, param(c, 'code'), names), 202)
@@ -983,6 +986,16 @@ export function serve(options: { port?: number; hostname?: string } = {}) {
   }
   const list = (v: string | undefined) => (v ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
   // Operators are CoinPay subs. Emails are ignored (CoinPay emails are unverified).
+  /** GROUPCALL_SERVICE_ACCOUNTS=c0mpute=<sha256 hex of its gc_ key>,other=<hex>. Anything malformed is ignored, loudly. */
+  const serviceAccounts = (v: string | undefined) => {
+    const out: Record<string, string> = {}
+    for (const pair of (v ?? '').split(',').map((s) => s.trim()).filter(Boolean)) {
+      const m = /^([a-z0-9][a-z0-9-]{1,30})=([0-9a-f]{64})$/.exec(pair)
+      if (m) out[m[1]!] = m[2]!
+      else console.warn('GROUPCALL_SERVICE_ACCOUNTS: ignoring an entry that is not name=<64 hex>')
+    }
+    return out
+  }
   const operatorList = (v: string | undefined) => {
     const all = (v ?? '').split(',').map((s) => s.trim()).filter(Boolean)
     const emails = all.filter((s) => s.includes('@'))
@@ -1011,6 +1024,7 @@ export function serve(options: { port?: number; hostname?: string } = {}) {
       ...(env.GROUPCALL_VOICE ? { voice: env.GROUPCALL_VOICE } : {}),
       ...(env.GROUPCALL_VOICE_KEY_REF ? { telnyxVoiceKeyRef: env.GROUPCALL_VOICE_KEY_REF } : {}),
       agentOperators: operatorList(env.GROUPCALL_AGENT_OPERATORS),
+      serviceAccounts: serviceAccounts(env.GROUPCALL_SERVICE_ACCOUNTS),
       ...(env.GROUPCALL_AGENT_WORKER_KEY ? { agentWorkerKey: env.GROUPCALL_AGENT_WORKER_KEY } : {}),
       ...(Object.keys(agentWorkerKeys).length ? { agentWorkerKeys } : {}),
       ...(env.GROUPCALL_AGENT_WORKER_KEY_RIOTCODER ? { riotcoderAgentWorkerKey: env.GROUPCALL_AGENT_WORKER_KEY_RIOTCODER } : {}),
