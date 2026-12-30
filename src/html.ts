@@ -37,7 +37,7 @@ const day = (ms: number) => new Date(ms).toISOString().slice(0, 10)
 
 const LOGO = `<svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M9.5 4.5c1.2 0 2.2.8 2.5 2l1 4c.2 1-.1 2-.9 2.6l-2 1.6a15 15 0 0 0 7.2 7.2l1.6-2c.6-.8 1.6-1.1 2.6-.9l4 1c1.2.3 2 1.3 2 2.5V26c0 1.4-1.1 2.5-2.5 2.5C14.4 28.5 3.5 17.6 3.5 7c0-1.4 1.1-2.5 2.5-2.5z" fill="currentColor"/><circle cx="22" cy="6" r="2" fill="currentColor"/><circle cx="27" cy="11" r="2" fill="currentColor"/><circle cx="20" cy="12" r="2" fill="currentColor"/></svg>`
 
-export type Ctx = { user: User | null; csrf: string; dialIn: string; agents: boolean; callPhones?: boolean; passUntil: number | null }
+export type Ctx = { user: User | null; csrf: string; dialIn: string; agents: boolean; callPhones?: boolean; passUntil: number | null; /** A room pass can be bought here: the CoinPay business key is set. */ payments?: boolean }
 
 type LayoutOptions = { title: string; description: string; path: string; body: string; ctx: Ctx; noindex?: boolean; script?: boolean }
 
@@ -73,6 +73,7 @@ ${RING_PLACEHOLDER}
   <a class="brand" href="/">${LOGO}<span>group<b>.</b>call</span></a>
   <nav aria-label="Site">
     <a href="/rooms">Rooms</a>
+    <a href="/pricing">Pricing</a>
     ${signedIn ? '<a href="/invites">Invites</a>' : ''}
     <a href="/help">Help</a>
     ${signedIn ? `<a href="/me">Account</a><form method="post" action="/auth/logout"><input type="hidden" name="csrf" value="${esc(o.ctx.csrf)}"><button class="linkish">Sign out</button></form>` : '<a href="/auth/start">Sign in</a>'}
@@ -133,7 +134,7 @@ export function homePage(ctx: Ctx, campaignQuery = ''): string {
 <section class="steps landing-detail">
   <h2>Made for a shared conversation</h2>
   <p>The room page shows who is on the line. On a phone, guests can tap once to call and enter the room code. Agents can help with tasks such as building, research, writing, email, or explaining numbers, depending on their setup. You stay in control of the work and decisions.</p>
-  <p class="muted small">Start with up to ${FREE_ROOMS} free rooms.</p>
+  <p class="muted small">Start with up to ${FREE_ROOMS} free rooms.${ctx.payments ? ` A room pass is $${PASS_USD} for ${PASS_DAYS} days: <a href="/pricing">pricing</a>.` : ''}</p>
 </section>`,
   })
 }
@@ -415,6 +416,42 @@ ${data.invites.length ? `<ul class="rooms">${data.invites.map((i) => `<li><span>
   <h2>Your link for everyone else</h2>
   <p>Share this anywhere. People who sign up through it are credited to you.</p>
   <pre class="copyable"><code>${esc(data.affiliate)}</code></pre><p><button class="secondary" data-copy="${esc(data.affiliate)}">Copy</button></p>
+</section>`,
+  })
+}
+
+/**
+ * What is free and what a room pass costs. The numbers are the ones the
+ * checkout and the room limit use; the button is the same form as on /rooms,
+ * and without the CoinPay key neither a price nor a button is shown.
+ */
+export function pricingPage(ctx: Ctx, data: { callIn: boolean }): string {
+  const pass = ctx.passUntil
+  const buy = ctx.user
+    ? `<form method="post" action="/pass">${csrfField(ctx)}<button>${pass ? `Add ${PASS_DAYS} more days ($${PASS_USD})` : `Buy a pass ($${PASS_USD})`}</button></form>`
+    : `<p>${signInButton('rooms', `Sign in to buy a pass ($${PASS_USD})`)}</p>
+  <p class="muted small">A pass belongs to your CoinPay account. After you sign in, “Buy a pass” is on your rooms page.</p>`
+  return layout({
+    ctx,
+    path: '/pricing',
+    title: 'Pricing · group.call',
+    description: ctx.payments ? `${FREE_ROOMS} rooms are free. A room pass is $${PASS_USD} for ${PASS_DAYS} days and gives you ${PASS_ROOMS} rooms and codes you choose.` : `${FREE_ROOMS} rooms are free with CoinPay sign-in.`,
+    body: `<h1>Pricing</h1>
+<section>
+  <h2>Free</h2>
+  <p>$0. Sign in with CoinPay and make up to ${FREE_ROOMS} rooms, each with its own ${CODE_LENGTH}-digit code. People who dial in need no app and no account.</p>
+  <p>${ctx.user ? '<a class="button" href="/rooms">Your rooms</a>' : signInButton('rooms', 'Start free: sign in with CoinPay')}</p>
+</section>
+<section class="pass">
+  <h2>Room pass</h2>
+  ${
+    ctx.payments
+      ? `${pass ? `<p>Your pass runs until <strong>${day(pass)}</strong>.</p>` : ''}<p>$${PASS_USD} for ${PASS_DAYS} days: up to ${PASS_ROOMS} rooms instead of ${FREE_ROOMS}, and you pick the codes. Pay in any coin or PayPal on CoinPay.</p>
+  ${data.callIn ? '<p>With a pass, a room can also call a phone to bring someone in: <a href="/help">how it works</a>.</p>' : ''}
+  <p>A pass is one payment and does not renew by itself. Buying another adds ${PASS_DAYS} more days.</p>
+  ${buy}`
+      : '<p>Room passes are not on sale on this instance yet.</p>'
+  }
 </section>`,
   })
 }

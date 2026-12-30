@@ -14,7 +14,7 @@ import { streamSSE } from 'hono/streaming'
 import { authorizeUrl, exchangeCode, pkce } from '@profullstack/coinpay-onboard/oauth'
 import { CoinPay, PAID_EVENTS, passFromUserinfo, verifyWebhook, type WebhookEvent } from '@profullstack/coinpay-onboard'
 import { sameSecret } from '@profullstack/group-call'
-import { helpPage, homePage, installScript, invitedPage, invitesPage, mePage, messagePage, passPage, roomPage, roomsPage, SITE, type Ctx } from './html.js'
+import { helpPage, homePage, installScript, invitedPage, invitesPage, mePage, messagePage, passPage, pricingPage, roomPage, roomsPage, SITE, type Ctx } from './html.js'
 import { Sealer, Store, type Recording, type Room, type User } from './db.js'
 import { startPitFooterRefresh } from './pit-footer.js'
 import { RING_PLACEHOLDER, ringBar, startRingRefresh } from './ring.js'
@@ -86,7 +86,7 @@ export function createApp(deps: Deps) {
   const userOf = (c: Context) => store.session(sessionId(c))
   const ctxOf = (c: Context): Ctx => {
     const user = userOf(c)
-    return { user, csrf: csrfFor(sessionId(c)), dialIn: config.dialIn, agents: svc.mayInviteAgents(user), callPhones: svc.mayCallPhones(user), passUntil: user ? store.passUntil(user.sub) : null }
+    return { user, csrf: csrfFor(sessionId(c)), dialIn: config.dialIn, agents: svc.mayInviteAgents(user), callPhones: svc.mayCallPhones(user), passUntil: user ? store.passUntil(user.sub) : null, payments: Boolean(config.coinpayApiKey) }
   }
   const csrfOk = (c: Context, given: unknown) => {
     const expected = csrfFor(sessionId(c))
@@ -142,17 +142,20 @@ export function createApp(deps: Deps) {
   app.get('/.well-known/openwebring.json', (c) => c.json(ringDescriptor(), 200, { 'access-control-allow-origin': '*' }))
   app.get('/robots.txt', (c) => plain(c, 'User-agent: *\nDisallow: /api/\nDisallow: /auth/\nDisallow: /r/\nSitemap: ' + ORIGIN + '/sitemap.xml\n'))
   app.get('/sitemap.xml', (c) =>
-    c.body(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${['/', '/help'].map((p) => `<url><loc>${ORIGIN}${p}</loc></url>`).join('')}</urlset>`, 200, { 'content-type': 'application/xml' }),
+    c.body(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${['/', '/help', '/pricing'].map((p) => `<url><loc>${ORIGIN}${p}</loc></url>`).join('')}</urlset>`, 200, { 'content-type': 'application/xml' }),
   )
   app.get('/llms.txt', (c) =>
     plain(
       c,
-      `# group.call\n\n> A party line for people and AI agents. Make a room, get a ${CODE_LENGTH}-digit code; everyone dials ${formatNumber(config.dialIn)} and keys it. Agents phone in too. Sign in with CoinPay.\n\n- Help, API and agents: ${ORIGIN}/help\n- CLI: bunx @profullstack/groupcall\n- MCP: claude mcp add groupcall -e GROUPCALL_KEY=gc_… -- bunx @profullstack/groupcall mcp\n- Engine: https://github.com/profullstack/group-call\n`,
+      `# group.call\n\n> A party line for people and AI agents. Make a room, get a ${CODE_LENGTH}-digit code; everyone dials ${formatNumber(config.dialIn)} and keys it. Agents phone in too. Sign in with CoinPay.\n\n- Help, API and agents: ${ORIGIN}/help\n- Pricing: ${ORIGIN}/pricing\n- CLI: bunx @profullstack/groupcall\n- MCP: claude mcp add groupcall -e GROUPCALL_KEY=gc_… -- bunx @profullstack/groupcall mcp\n- Engine: https://github.com/profullstack/group-call\n`,
     ),
   )
 
   app.get('/', (c) => page(c, homePage(ctxOf(c), campaignQuery(c))))
   app.get('/help', (c) => page(c, helpPage(ctxOf(c))))
+  // What is free and what a room pass costs. The phone line says whether a pass can ring people in on this instance.
+  app.get('/pricing', (c) => page(c, pricingPage(ctxOf(c), { callIn: Boolean(svc.line && svc.router.routes.length) })))
+  app.get('/pricing/', (c) => c.redirect('/pricing', 302))
 
   // ---- Sign in with CoinPay -----------------------------------------------------
 
