@@ -3,7 +3,7 @@ import { createHash, createHmac, generateKeyPairSync, sign as signMessage } from
 import { signWebhook } from '@profullstack/coinpay-onboard'
 import { createApp } from '../src/server.ts'
 import { Sealer, Store } from '../src/db.ts'
-import { AGENTS, FREE_ROOMS, telLink } from '../src/service.ts'
+import { AGENTS, FREE_ROOMS, PASS_DAYS, PASS_ROOMS, PASS_USD, telLink } from '../src/service.ts'
 
 /** An ed25519 pair standing in for the Telnyx account's, so a test can sign webhooks. */
 function telnyxKeys() {
@@ -500,6 +500,60 @@ describe('pages', () => {
       await signIn()
       expect(store.coinpayPassUntil('sub-pass')).toBeNull()
     }
+  })
+
+  test('/pricing, signed out: what is free, the pass price the checkout charges, and the way to buy', async () => {
+    const { app } = setup({ coinpayApiKey: 'cp_test_key' })
+    const r = await app.request('/pricing')
+    const html = await r.text()
+    expect(r.status).toBe(200)
+    expect([FREE_ROOMS, PASS_USD, PASS_DAYS, PASS_ROOMS]).toEqual([3, 5, 30, 50])
+    expect(html).toContain(`<p>$0. Sign in with CoinPay and make up to ${FREE_ROOMS} rooms`)
+    expect(html).toContain(`<p>$${PASS_USD} for ${PASS_DAYS} days: up to ${PASS_ROOMS} rooms instead of ${FREE_ROOMS}, and you pick the codes.`)
+    expect(html).toContain(`<a class="button" href="/auth/start?next=/rooms">Sign in to buy a pass ($${PASS_USD})</a>`)
+    expect(html).not.toContain('action="/pass"')
+    // The header links to it, a trailing slash finds it, and crawlers are told about it.
+    expect(html).toContain('<a href="/pricing">Pricing</a>')
+    const slash = await app.request('/pricing/')
+    expect(slash.status).toBe(302)
+    expect(slash.headers.get('location')).toBe('/pricing')
+    expect(await (await app.request('/sitemap.xml')).text()).toContain('<loc>https://group.call.test/pricing</loc>')
+    expect(await (await app.request('/llms.txt')).text()).toContain('- Pricing: https://group.call.test/pricing')
+    // The home page names the price where it mentions the free rooms.
+    expect(await (await app.request('/')).text()).toContain(`Start with up to ${FREE_ROOMS} free rooms. A room pass is $${PASS_USD} for ${PASS_DAYS} days: <a href="/pricing">pricing</a>.`)
+  })
+
+  test('/pricing, signed in: the button is the pass form, and it opens a CoinPay checkout for the pass price', async () => {
+    const asked: { amount: number; account_id: string }[] = []
+    const fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url) !== 'https://coinpayportal.com/api/checkout/sessions') return new Response('{}', { status: 200 })
+      asked.push(JSON.parse(String(init?.body)))
+      return new Response(JSON.stringify({ success: true, id: 'cs_1', url: 'https://coinpayportal.com/checkout/cs_1', status: 'open' }), { status: 201, headers: { 'content-type': 'application/json' } })
+    }) as unknown as typeof globalThis.fetch
+    const { app, store, guest } = setup({ coinpayApiKey: 'cp_test_key', fetch })
+    const sid = store.newSession(guest.sub)
+    const csrf = createHmac('sha256', 'k'.repeat(32)).update(`csrf:${sid}`).digest('hex').slice(0, 32)
+    const html = await (await app.request('/pricing', { headers: { cookie: `gc_session=${sid}` } })).text()
+    expect(html).toContain(`<form method="post" action="/pass"><input type="hidden" name="csrf" value="${csrf}"><button>Buy a pass ($${PASS_USD})</button></form>`)
+    const r = await app.request('/pass', { method: 'POST', headers: { cookie: `gc_session=${sid}`, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ csrf }).toString() })
+    expect(r.status).toBe(303)
+    expect(r.headers.get('location')).toBe('https://coinpayportal.com/checkout/cs_1')
+    expect(asked).toHaveLength(1)
+    expect(asked[0]!.amount).toBe(PASS_USD)
+    expect(asked[0]!.account_id).toBe(guest.sub)
+    expect(store.passes(guest.sub)[0]).toMatchObject({ id: 'cs_1', amountCents: PASS_USD * 100, days: PASS_DAYS, status: 'pending' })
+  })
+
+  test('/pricing without the CoinPay key shows what is free, and neither a price nor a button', async () => {
+    const { app } = setup()
+    const r = await app.request('/pricing')
+    const html = await r.text()
+    expect(r.status).toBe(200)
+    expect(html).toContain(`make up to ${FREE_ROOMS} rooms`)
+    expect(html).toContain('Room passes are not on sale on this instance yet.')
+    expect(html).not.toContain(`$${PASS_USD}`)
+    expect(html).not.toContain('action="/pass"')
+    expect(await (await app.request('/')).text()).not.toContain('A room pass is')
   })
 
   test('a room page needs you signed in, and is only its owner\'s', async () => {
